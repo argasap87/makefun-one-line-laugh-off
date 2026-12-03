@@ -27,7 +27,7 @@
 // librarian/brass averaged 8.0/10 (Groq 6, OpenRouter 9, NVIDIA 9),
 // beating CEO-on-a-unicycle (7.67) and traffic-cone restraining order
 // (7.0). The line is used exactly as judged — no rewording after the adu.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const LINE =
@@ -46,10 +46,40 @@ function main(): void {
   if (/\r|\n/.test(LINE)) {
     throw new Error("line must be a single line with no line breaks");
   }
+  // Whitespace hygiene: a one-line text entry must not carry leading or
+  // trailing whitespace, or doubled spaces a judge would read as a typo.
+  if (LINE !== LINE.trim()) {
+    throw new Error("line must not have leading or trailing whitespace");
+  }
+  if (/ {2,}/.test(LINE)) {
+    throw new Error("line must not contain doubled spaces");
+  }
 
   const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, "entry.txt"), LINE, "utf8");
+  const outPath = join(outDir, "entry.txt");
+  // Atomic write: write the line to a temp file in the same directory and
+  // rename it into place, so an interrupted run can never leave a partial
+  // entry.txt behind for the judge to read.
+  const tmpPath = join(outDir, ".entry.txt.tmp");
+  writeFileSync(tmpPath, LINE, "utf8");
+  renameSync(tmpPath, outPath);
+  // Round-trip verification: read entry.txt back and confirm it is
+  // byte-exact against LINE — same length, same content, no trailing
+  // newline or encoding drift added by the write.
+  const written = readFileSync(outPath, "utf8");
+  if (written.length !== LINE.length || written !== LINE) {
+    throw new Error(
+      `entry.txt round-trip mismatch: wrote ${LINE.length} chars, read back ${written.length} chars`
+    );
+  }
+  // BOM guard: a UTF-8 byte-order mark at the front of entry.txt would
+  // silently change the entry the judge reads (3 extra bytes, invisible
+  // in most editors). The file must start with the line itself.
+  const raw = readFileSync(outPath);
+  if (raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
+    throw new Error("entry.txt must not start with a UTF-8 BOM");
+  }
 }
 
 main();
